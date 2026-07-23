@@ -1,0 +1,90 @@
+
+//---------------------------Apex class & trigger-----------------//
+
+trigger ObjectSyncEventTrigger on Object_Sync__e (after insert) {
+    //ObjectSyncEventHandler.handle(Trigger.New);
+}
+
+
+
+trigger SourceObjectTrigger on Source_Object__c (after insert, after update) {
+    SourceObjectSyncPublisher.publishEvents(Trigger.new);
+}
+
+
+public with sharing class SourceObjectSyncPublisher {
+    public static void publishEvents(List<Source_Object__c> records) {
+        List<Object_Sync__e> eventsToPublish = new List<Object_Sync__e>();
+
+        for (Source_Object__c rec : records) {
+            eventsToPublish.add(new Object_Sync__e(
+                Source_Record_Id__c = rec.Id,
+                Field1__c = rec.Field1__c,
+                Field2__c = rec.Field2__c,
+                Field3__c = rec.Field3__c,
+                Field4__c = rec.Field4__c,
+                Field5__c = rec.Field5__c,
+                Operation__c = 'UPSERT'
+            ));
+        }
+
+        if (!eventsToPublish.isEmpty()) {
+            List<Database.SaveResult> results = EventBus.publish(eventsToPublish);
+
+            for (Database.SaveResult sr : results) {
+                if (!sr.isSuccess()) {
+                    for (Database.Error err : sr.getErrors()) {
+                        System.debug('Platform Event publish failed: ' +
+                            err.getStatusCode() + ' - ' + err.getMessage());
+                    }
+                }
+            }
+        }
+    }
+}
+
+
+public without sharing class ObjectSyncEventHandler {
+    public static void handle(List<Object_Sync__e> events) {
+        Set<String> sourceIds = new Set<String>();
+
+        for (Object_Sync__e evt : events) {
+            if (evt.Source_Record_Id__c != null && evt.Operation__c == 'UPSERT') {
+                sourceIds.add(evt.Source_Record_Id__c);
+            }
+        }
+
+        Map<String, Target_Object__c> existingBySourceId = new Map<String, Target_Object__c>();
+        for (Target_Object__c rec : [
+            SELECT Id, Source_Record_Id__c
+            FROM Target_Object__c
+            WHERE Source_Record_Id__c IN :sourceIds
+        ]) {
+            existingBySourceId.put(rec.Source_Record_Id__c, rec);
+        }
+
+        List<Target_Object__c> upserts = new List<Target_Object__c>();
+
+        for (Object_Sync__e evt : events) {
+            if (evt.Operation__c != 'UPSERT' || evt.Source_Record_Id__c == null) {
+                continue;
+            }
+
+            Target_Object__c targetRec = existingBySourceId.containsKey(evt.Source_Record_Id__c)
+                ? existingBySourceId.get(evt.Source_Record_Id__c)
+                : new Target_Object__c(Source_Record_Id__c = evt.Source_Record_Id__c);
+
+            targetRec.Field1__c = evt.Field1__c;
+            targetRec.Field2__c = evt.Field2__c;
+            targetRec.Field3__c = evt.Field3__c;
+            targetRec.Field4__c = evt.Field4__c;
+            targetRec.Field5__c = evt.Field5__c;
+
+            upserts.add(targetRec);
+        }
+
+        if (!upserts.isEmpty()) {
+            upsert upserts;
+        }
+    }
+}
